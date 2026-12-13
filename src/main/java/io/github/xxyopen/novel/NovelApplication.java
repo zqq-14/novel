@@ -7,6 +7,14 @@ import org.springframework.boot.CommandLineRunner;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.actuate.autoconfigure.security.servlet.EndpointRequest;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
+import org.springframework.ai.model.openai.autoconfigure.OpenAiChatAutoConfiguration;
+import org.springframework.ai.model.openai.autoconfigure.OpenAiImageAutoConfiguration;
+import org.springframework.ai.model.openai.autoconfigure.OpenAiAudioSpeechAutoConfiguration;
+import org.springframework.ai.model.openai.autoconfigure.OpenAiAudioTranscriptionAutoConfiguration;
+import org.springframework.ai.model.openai.autoconfigure.OpenAiEmbeddingAutoConfiguration;
+import org.springframework.ai.model.openai.autoconfigure.OpenAiModerationAutoConfiguration;
+import org.springframework.ai.model.chat.client.autoconfigure.ChatClientAutoConfiguration;
+import org.redisson.spring.starter.RedissonAutoConfiguration;
 import org.springframework.cache.CacheManager;
 import org.springframework.cache.annotation.EnableCaching;
 import org.springframework.context.ApplicationContext;
@@ -19,7 +27,16 @@ import javax.sql.DataSource;
 import java.sql.Connection;
 import java.util.Map;
 
-@SpringBootApplication
+@SpringBootApplication(exclude = {
+    // OpenAiChatAutoConfiguration.class,
+    // OpenAiImageAutoConfiguration.class,
+    // OpenAiAudioSpeechAutoConfiguration.class,
+    // OpenAiAudioTranscriptionAutoConfiguration.class,
+    // OpenAiEmbeddingAutoConfiguration.class,
+    // OpenAiModerationAutoConfiguration.class,
+    // ChatClientAutoConfiguration.class,
+    RedissonAutoConfiguration.class
+})
 @MapperScan("io.github.xxyopen.novel.dao.mapper")
 @EnableCaching
 @EnableScheduling
