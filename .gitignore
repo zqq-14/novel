@@ -34,3 +34,8 @@ build/
 
 /logs/
 /.shardingsphere/
+
+### 本地数据库脚本与系统垃圾目录，不提交 ###
+doc/sql/*.sql
+doc/sql/*.zip
+doc/sql/__MACOSX/
