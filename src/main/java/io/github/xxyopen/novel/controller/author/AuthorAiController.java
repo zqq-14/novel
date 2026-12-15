@@ -1,7 +1,7 @@
 package io.github.xxyopen.novel.controller.author;
 
-import lombok.extern.slf4j.Slf4j;
 import io.github.xxyopen.novel.core.auth.UserHolder;
+import io.github.xxyopen.novel.core.limit.AiRateLimitService;
 import io.github.xxyopen.novel.core.common.constant.ErrorCodeEnum;
 import io.github.xxyopen.novel.core.common.exception.BusinessException;
 import io.github.xxyopen.novel.core.constant.ApiRouterConsts;
@@ -11,8 +11,8 @@ import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.client.ChatClient;
-import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.http.MediaType;
 import org.springframework.http.codec.ServerSentEvent;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -22,11 +22,6 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.reactive.function.client.WebClientResponseException;
 import reactor.core.publisher.Flux;
 
-import java.time.Duration;
-import java.time.LocalDate;
-import java.time.LocalDateTime;
-import java.time.ZoneId;
-
 @Tag(name = "AiController", description = "作家后台-AI模块")
 @SecurityRequirement(name = SystemConfigConsts.HTTP_AUTH_HEADER_NAME)
 @RestController
@@ -35,45 +30,17 @@ import java.time.ZoneId;
 @Slf4j
 public class AuthorAiController {
 
+    // AI 限流服务（Lua 脚本原子执行）
+    private final AiRateLimitService aiRateLimitService;
     private final ChatClient chatClient;
-    private final StringRedisTemplate redisTemplate;
-    // 每个用户每天最多调用20次
-    private static final int DAILY_LIMIT = 20;
 
-    /**
-     * Redis 每日调用次数限流
-     */
-    private void checkOutLimit(String userId) {
-        if (userId == null) {
-            throw new BusinessException(ErrorCodeEnum.USER_UN_AUTH);
-        }
-        ZoneId zone = ZoneId.systemDefault();
-        // 按 用户 + 当天日期 隔离计数
-        String key = "ai:limit:" + userId + ":" + LocalDate.now(zone);
-
-        Long count = redisTemplate.opsForValue().increment(key);
-        if (count == null) {
-            throw new BusinessException(ErrorCodeEnum.MIDDLEWARE_SERVICE_ERROR);
-        }
-        // 超限判断放在 count == 1 之外，每次自增后都校验
-        if (count > DAILY_LIMIT) {
-            throw new BusinessException(ErrorCodeEnum.USER_REQ_MANY);
-        }
-        // 仅首次访问设置过期时间，过期点对齐明天零点
-        if (count == 1) {
-            LocalDateTime now = LocalDateTime.now(zone);
-            LocalDateTime tomorrow = LocalDate.now(zone).plusDays(1).atStartOfDay();
-            Duration duration = Duration.between(now, tomorrow);
-            redisTemplate.expire(key, duration);
-        }
-    }
 
     /**
      * 统一 AI 流式生成：限流后调用模型，逐段包装为 SSE 事件
      */
     private Flux<ServerSentEvent<String>> generate(String prompt) {
         Long userId = UserHolder.getUserId();
-        checkOutLimit(userId == null ? null : userId.toString());
+        aiRateLimitService.checkAndAcquire(userId);
         return chatClient.prompt()
                 .user(prompt)
                 .stream()
