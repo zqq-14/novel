@@ -40,28 +40,45 @@ public class AuthorAiController {
      */
     private Flux<ServerSentEvent<String>> generate(String prompt) {
         Long userId = UserHolder.getUserId();
+
+        // 先执行限流，限流失败时仍由原有异常机制处理
         aiRateLimitService.checkAndAcquire(userId);
-        return chatClient.prompt()
-                .user(prompt)
-                .stream()
-                .content()
-                // 记录AI生成异常
-                .doOnError(
-                        WebClientResponseException.class,
-                        ex -> {
-                            log.error("AI接口调用失败！");
-                            log.error("HTTP状态码：{}", ex.getStatusCode());
-                            log.error("SiliconFlow错误信息：{}",
-                                    ex.getResponseBodyAsString());
-                        }
-                )
-                // flux -> sse
+
+        return Flux.defer(() -> chatClient.prompt()
+                        .user(prompt)
+                        .stream()
+                        .content())
+                // 记录 AI 调用异常
+                .doOnError(ex -> {
+                    if (ex instanceof WebClientResponseException webEx) {
+                        log.error("AI接口调用失败，HTTP状态码：{}，错误信息：{}",
+                                webEx.getStatusCode(),
+                                webEx.getResponseBodyAsString(),
+                                webEx);
+                    } else {
+                        log.error("AI流式生成发生异常，userId：{}", userId, ex);
+                    }
+                })
+                // 客户端主动断开或取消订阅
+                .doOnCancel(() ->
+                        log.info("AI生成被客户端取消，userId：{}", userId))
+                // 统一记录流结束信号
+                .doFinally(signalType ->
+                        log.info("AI生成流结束，userId：{}，结束类型：{}",
+                                userId, signalType))
+                // 正常内容包装为 SSE
                 .map(chunk ->
                         ServerSentEvent.<String>builder()
                                 .data(chunk)
-                                .build());
+                                .build())
+                // 将异常转换成 SSE error 事件
+                .onErrorResume(ex -> Flux.just(
+                        ServerSentEvent.<String>builder(
+                                        "AI生成失败，请稍后重试")
+                                .event("error")
+                                .build()
+                ));
     }
-
     @Operation(summary = "AI扩写接口")
     @PostMapping(value = "/expand", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public Flux<ServerSentEvent<String>> expandText(@RequestBody AiGenerateReqDto dto) {
