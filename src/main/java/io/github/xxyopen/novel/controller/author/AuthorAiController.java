@@ -21,6 +21,10 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.reactive.function.client.WebClientResponseException;
 import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
+
+import java.time.Duration;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 @Tag(name = "AiController", description = "作家后台-AI模块")
 @SecurityRequirement(name = SystemConfigConsts.HTTP_AUTH_HEADER_NAME)
@@ -38,17 +42,48 @@ public class AuthorAiController {
     /**
      * 统一 AI 流式生成：限流后调用模型，逐段包装为 SSE 事件
      */
+
     private Flux<ServerSentEvent<String>> generate(String prompt) {
         Long userId = UserHolder.getUserId();
 
-        // 先执行限流，限流失败时仍由原有异常机制处理
+        // 先执行 Redis 限流
         aiRateLimitService.checkAndAcquire(userId);
 
-        return Flux.defer(() -> chatClient.prompt()
-                        .user(prompt)
-                        .stream()
-                        .content())
-                // 记录 AI 调用异常
+        return Flux.defer(() -> {
+                    // 每次订阅独立计时
+                    long startNanos = System.nanoTime();
+                    AtomicBoolean firstChunk = new AtomicBoolean(false);
+
+                    log.info("AI生成开始，userId：{}", userId);
+
+                    return chatClient.prompt()
+                            .user(prompt)
+                            .stream()
+                            .content()
+                            // 记录模型首个文本片段到达时间
+                            .doOnNext(chunk -> {
+                                if (firstChunk.compareAndSet(false, true)) {
+                                    long ttft = (System.nanoTime() - startNanos)
+                                            / 1_000_000;
+
+                                    log.info("AI后端TTFT：{} ms，userId：{}",
+                                            ttft, userId);
+                                }
+                            })
+                            // 记录本次模型流的总耗时
+                            .doFinally(signalType -> {
+                                long totalTime = (System.nanoTime() - startNanos)
+                                        / 1_000_000;
+
+                                log.info("AI后端生成结束，总耗时：{} ms，userId：{}，结束类型：{}",
+                                        totalTime, userId, signalType);
+                            });
+                })
+                // 首字节超时30秒；后续片段空闲超时60秒
+                .timeout(
+                        Mono.delay(Duration.ofSeconds(30)),
+                        chunk -> Mono.delay(Duration.ofSeconds(60))
+                )
                 .doOnError(ex -> {
                     if (ex instanceof WebClientResponseException webEx) {
                         log.error("AI接口调用失败，HTTP状态码：{}，错误信息：{}",
@@ -59,26 +94,19 @@ public class AuthorAiController {
                         log.error("AI流式生成发生异常，userId：{}", userId, ex);
                     }
                 })
-                // 客户端主动断开或取消订阅
                 .doOnCancel(() ->
                         log.info("AI生成被客户端取消，userId：{}", userId))
-                // 统一记录流结束信号
-                .doFinally(signalType ->
-                        log.info("AI生成流结束，userId：{}，结束类型：{}",
-                                userId, signalType))
-                // 正常内容包装为 SSE
                 .map(chunk ->
                         ServerSentEvent.<String>builder()
                                 .data(chunk)
                                 .build())
-                // 将异常转换成 SSE error 事件
                 .onErrorResume(ex -> Flux.just(
-                        ServerSentEvent.<String>builder(
-                                        "AI生成失败，请稍后重试")
+                        ServerSentEvent.<String>builder("AI生成失败，请稍后重试")
                                 .event("error")
                                 .build()
                 ));
     }
+
     @Operation(summary = "AI扩写接口")
     @PostMapping(value = "/expand", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public Flux<ServerSentEvent<String>> expandText(@RequestBody AiGenerateReqDto dto) {

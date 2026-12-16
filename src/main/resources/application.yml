@@ -48,6 +48,21 @@ spring:
       chat:
         options:
           model: deepseek-ai/DeepSeek-R1-0528-Qwen3-8B
+    # AI 调用重试：只重试瞬态错误，4xx 不重试
+    retry:
+      # 最大尝试次数（初次 + 重试）
+      max-attempts: 3
+      # 触发重试的 HTTP 状态码
+      on-http-codes: [429, 500, 502, 503, 504]
+      # 明确不重试的 HTTP 状态码
+      exclude-on-http-codes: [400, 401, 403, 404]
+      # 4xx 客户端错误默认不重试
+      on-client-errors: false
+      backoff:
+        # 重试间隔 1 秒起，指数递增
+        initial-interval: 1s
+        multiplier: 2
+        max-interval: 10s
 
 
 
